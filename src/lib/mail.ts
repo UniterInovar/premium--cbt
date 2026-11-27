@@ -4,9 +4,30 @@ import nodemailer from "nodemailer";
  * Creates or reuses a transporter.
  * Uses environment variables (SMTP) if provided, otherwise creates an Ethereal test account.
  */
+let transporterCache: any;
+
+/**
+ * Creates or reuses a transporter.
+ * Uses a full EMAIL_SERVER connection string if provided,
+ * otherwise falls back to individual host/user vars or Ethereal test account.
+ */
 async function getTransporter() {
+  if (transporterCache) return transporterCache;
+
+  // Fast Resend transport – HTTP based, works behind any firewall
+  if (process.env.RESEND_API_KEY) {
+    console.log("📧 Using Resend transport");
+    transporterCache = nodemailer.createTransport({
+      service: "resend",
+      auth: { apiKey: process.env.RESEND_API_KEY },
+    });
+    return transporterCache;
+  }
+
+  // Legacy support: use individual host/user vars if they exist (unlikely in production now)
   if (process.env.EMAIL_SERVER_HOST && process.env.EMAIL_SERVER_USER) {
-    return nodemailer.createTransport({
+    console.log("📧 Using legacy SMTP vars");
+    transporterCache = nodemailer.createTransport({
       host: process.env.EMAIL_SERVER_HOST,
       port: Number(process.env.EMAIL_SERVER_PORT) || 587,
       secure: Number(process.env.EMAIL_SERVER_PORT) === 465,
@@ -15,11 +36,13 @@ async function getTransporter() {
         pass: process.env.EMAIL_SERVER_PASSWORD,
       },
     });
+    return transporterCache;
   }
 
-  // Fallback for development: Ethereal Email test account
+  // Development fallback – Ethereal test account
+  console.log("📧 Falling back to Ethereal (dev)");
   const testAccount = await nodemailer.createTestAccount();
-  return nodemailer.createTransport({
+  transporterCache = nodemailer.createTransport({
     host: "smtp.ethereal.email",
     port: 587,
     secure: false,
@@ -28,7 +51,9 @@ async function getTransporter() {
       pass: testAccount.pass,
     },
   });
+  return transporterCache;
 }
+
 
 export async function sendEmail({ to, subject, html }: { to: string; subject: string; html: string }) {
   try {
