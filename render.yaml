@@ -4,12 +4,12 @@ services:
     env: node
     plan: free
     buildCommand: npm install && npm run build
-    startCommand: npm start
+    startCommand: npx prisma db push --skip-generate && npm start
     envVars:
       - key: NODE_VERSION
         value: 20
       - key: DATABASE_URL
-        value: "file:./dev.db"
+        sync: false
       - key: NEXTAUTH_SECRET
         generateValue: true
       - key: NEXTAUTH_URL

@@ -1,9 +1,7 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 
-const prisma = new PrismaClient({
-  datasourceUrl: process.env.DATABASE_URL || "file:./dev.db",
-});
+const prisma = new PrismaClient();
 
 async function main() {
   console.log("Seeding database...");
