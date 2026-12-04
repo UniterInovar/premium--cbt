@@ -1,7 +1,5 @@
 import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
-import EmailProvider from "next-auth/providers/email";
-import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import bcrypt from "bcryptjs";
 import prisma from "./prisma";
 
@@ -19,12 +17,7 @@ declare module "next-auth" {
 }
 
 export const authOptions: NextAuthOptions = {
-  adapter: PrismaAdapter(prisma),
   providers: [
-    EmailProvider({
-      server: process.env.EMAIL_SERVER,
-      from: process.env.EMAIL_FROM,
-    }),
     CredentialsProvider({
       name: "Credentials",
       credentials: {
@@ -70,7 +63,10 @@ export const authOptions: NextAuthOptions = {
           }
 
           return { id: user.id, email: user.email, name: user.name, role: user.role } as any;
-        } catch (error) {
+        } catch (error: any) {
+          if (error?.message === "ACCOUNT_NOT_ACTIVATED") {
+            throw error;
+          }
           console.error("Auth error:", error);
           return null;
         }

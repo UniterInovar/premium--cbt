@@ -1,64 +1,216 @@
 import nodemailer from "nodemailer";
 
-/**
- * Creates or reuses a transporter.
- * Uses environment variables (SMTP) if provided, otherwise creates an Ethereal test account.
- */
-let transporterCache: any;
+const PLACEHOLDER_TOKENS = [
+  "your_resend_api_key_here",
+  "your_brevo_api_key_here",
+  "your_smtp_user",
+  "your_smtp_password",
+  "smtp.example.com",
+];
 
-/**
- * Creates or reuses a transporter.
- * Uses a full EMAIL_SERVER connection string if provided,
- * otherwise falls back to individual host/user vars or Ethereal test account.
- */
-async function getTransporter() {
-  if (transporterCache) return transporterCache;
+function isConfigured(val?: string | null): val is string {
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return !PLACEHOLDER_TOKENS.some((token) => trimmed.includes(token));
+}
 
-  // Fast Resend transport – HTTP based, works behind any firewall
-  if (process.env.RESEND_API_KEY) {
-    console.log("📧 Using Resend transport");
-    transporterCache = nodemailer.createTransport({
-      service: "resend",
-      auth: { apiKey: process.env.RESEND_API_KEY },
-    });
-    return transporterCache;
+function getBaseUrl(): string {
+  if (process.env.NEXTAUTH_URL) {
+    return process.env.NEXTAUTH_URL.replace(/\/$/, "");
+  }
+  if (process.env.RENDER_EXTERNAL_URL) {
+    return process.env.RENDER_EXTERNAL_URL.replace(/\/$/, "");
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  }
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL}`;
+  }
+  return "http://localhost:3000";
+}
+
+function parseFromHeader(rawFrom: string): { name?: string; email: string } {
+  const match = rawFrom.match(/^(?:"?([^"]*)"?\s*)?<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1]?.trim() || undefined,
+      email: match[2].trim(),
+    };
+  }
+  return { email: rawFrom.trim() };
+}
+
+async function sendViaResend({
+  apiKey,
+  from,
+  to,
+  subject,
+  html,
+}: {
+  apiKey: string;
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+}) {
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject,
+      html,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`Resend API error (${res.status}): ${data?.message || JSON.stringify(data)}`);
   }
 
-  // Legacy support: use individual host/user vars if they exist (unlikely in production now)
-  if (process.env.EMAIL_SERVER_HOST && process.env.EMAIL_SERVER_USER) {
-    console.log("📧 Using legacy SMTP vars");
-    transporterCache = nodemailer.createTransport({
+  console.log(`[Email Sent via Resend] To: ${to} | ID: ${data?.id || "ok"}`);
+  return { messageId: data?.id || "resend-ok" };
+}
+
+async function sendViaBrevo({
+  apiKey,
+  from,
+  to,
+  subject,
+  html,
+}: {
+  apiKey: string;
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+}) {
+  const sender = parseFromHeader(from);
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "api-key": apiKey,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      sender: sender.name ? { name: sender.name, email: sender.email } : { email: sender.email },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`Brevo API error (${res.status}): ${data?.message || JSON.stringify(data)}`);
+  }
+
+  console.log(`[Email Sent via Brevo] To: ${to} | ID: ${data?.messageId || "ok"}`);
+  return { messageId: data?.messageId || "brevo-ok" };
+}
+
+let smtpTransporterCache: nodemailer.Transporter | null = null;
+
+async function getSmtpTransporter(): Promise<nodemailer.Transporter | null> {
+  if (smtpTransporterCache) return smtpTransporterCache;
+
+  const timeoutOpts = {
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+  };
+
+  if (isConfigured(process.env.EMAIL_SERVER)) {
+    smtpTransporterCache = nodemailer.createTransport(process.env.EMAIL_SERVER, timeoutOpts as any);
+    return smtpTransporterCache;
+  }
+
+  if (
+    isConfigured(process.env.EMAIL_SERVER_HOST) &&
+    isConfigured(process.env.EMAIL_SERVER_USER) &&
+    isConfigured(process.env.EMAIL_SERVER_PASSWORD)
+  ) {
+    const port = Number(process.env.EMAIL_SERVER_PORT) || 587;
+    smtpTransporterCache = nodemailer.createTransport({
       host: process.env.EMAIL_SERVER_HOST,
-      port: Number(process.env.EMAIL_SERVER_PORT) || 587,
-      secure: Number(process.env.EMAIL_SERVER_PORT) === 465,
+      port,
+      secure: port === 465,
       auth: {
         user: process.env.EMAIL_SERVER_USER,
         pass: process.env.EMAIL_SERVER_PASSWORD,
       },
+      ...timeoutOpts,
     });
-    return transporterCache;
+    return smtpTransporterCache;
   }
 
-  // Development fallback – Ethereal test account
-  console.log("📧 Falling back to Ethereal (dev)");
-  const testAccount = await nodemailer.createTestAccount();
-  transporterCache = nodemailer.createTransport({
-    host: "smtp.ethereal.email",
-    port: 587,
-    secure: false,
-    auth: {
-      user: testAccount.user,
-      pass: testAccount.pass,
-    },
-  });
-  return transporterCache;
-}
+  if (process.env.NODE_ENV !== "production") {
+    console.log("No email provider configured; falling back to Ethereal test account (dev only)");
+    const testAccount = await nodemailer.createTestAccount();
+    smtpTransporterCache = nodemailer.createTransport({
+      host: "smtp.ethereal.email",
+      port: 587,
+      secure: false,
+      auth: {
+        user: testAccount.user,
+        pass: testAccount.pass,
+      },
+      ...timeoutOpts,
+    });
+    return smtpTransporterCache;
+  }
 
+  return null;
+}
 
 export async function sendEmail({ to, subject, html }: { to: string; subject: string; html: string }) {
   try {
-    const transporter = await getTransporter();
-    const from = process.env.EMAIL_FROM || '"Premium CBT" <no-reply@premiumcbt.com>';
+    // Prefer HTTPS email APIs first (fast and never blocked by Render/cloud SMTP port restrictions)
+    if (isConfigured(process.env.BREVO_API_KEY)) {
+      const from = isConfigured(process.env.EMAIL_FROM)
+        ? process.env.EMAIL_FROM
+        : '"Premium CBT" <no-reply@premiumcbt.com>';
+      return await sendViaBrevo({
+        apiKey: process.env.BREVO_API_KEY.trim(),
+        from,
+        to,
+        subject,
+        html,
+      });
+    }
+
+    if (isConfigured(process.env.RESEND_API_KEY)) {
+      const from = isConfigured(process.env.EMAIL_FROM)
+        ? process.env.EMAIL_FROM
+        : "Premium CBT <onboarding@resend.dev>";
+      return await sendViaResend({
+        apiKey: process.env.RESEND_API_KEY.trim(),
+        from,
+        to,
+        subject,
+        html,
+      });
+    }
+
+    const transporter = await getSmtpTransporter();
+    if (!transporter) {
+      throw new Error(
+        "Email service is not configured. Add BREVO_API_KEY (or RESEND_API_KEY + verified domain) in your Render environment variables."
+      );
+    }
+
+    const from = isConfigured(process.env.EMAIL_FROM)
+      ? process.env.EMAIL_FROM
+      : '"Premium CBT" <no-reply@premiumcbt.com>';
 
     const info = await transporter.sendMail({
       from,
@@ -87,7 +239,7 @@ export async function sendEmail({ to, subject, html }: { to: string; subject: st
  * Account Activation Email
  */
 export async function sendActivationEmail(email: string, token: string) {
-  const baseUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
+  const baseUrl = getBaseUrl();
   const activationLink = `${baseUrl}/activate?token=${token}`;
 
   await sendEmail({
@@ -127,7 +279,7 @@ export async function sendActivationEmail(email: string, token: string) {
  * Forgot / Reset Password Email
  */
 export async function sendPasswordResetEmail(email: string, token: string) {
-  const baseUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
+  const baseUrl = getBaseUrl();
   const resetLink = `${baseUrl}/reset-password?token=${token}`;
 
   await sendEmail({
@@ -154,7 +306,7 @@ export async function sendPasswordResetEmail(email: string, token: string) {
         
         <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
         <p style="font-size: 12px; color: #94a3b8; word-break: break-all; margin: 0;">
-          If the button does not work, copy and paste this link into your browser:<br/>
+          If the button above does not work, copy and paste this link into your browser:<br/>
           <a href="${resetLink}" style="color: #6366f1;">${resetLink}</a>
         </p>
       </div>

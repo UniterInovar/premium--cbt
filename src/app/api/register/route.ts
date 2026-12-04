@@ -50,6 +50,10 @@ export async function POST(req: Request) {
           await sendActivationEmail(normalizedEmail, token);
         } catch (mailErr) {
           console.error("Failed to resend activation email:", mailErr);
+          return NextResponse.json(
+            { error: "Unable to send the activation email right now. Please check email settings or try again later." },
+            { status: 502 }
+          );
         }
 
         return NextResponse.json(
@@ -92,6 +96,13 @@ export async function POST(req: Request) {
       await sendActivationEmail(normalizedEmail, token);
     } catch (mailErr) {
       console.error("Failed to send activation email:", mailErr);
+      return NextResponse.json(
+        {
+          error:
+            "Account was saved, but we couldn't send the activation email right now. Please try submitting again in a moment to resend the link.",
+        },
+        { status: 502 }
+      );
     }
 
     return NextResponse.json(
