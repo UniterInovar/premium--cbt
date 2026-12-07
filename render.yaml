@@ -18,5 +18,9 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
+      - key: MAIL_WEBHOOK_URL
+        sync: false
+      - key: MAIL_WEBHOOK_SECRET
+        sync: false
       - key: EMAIL_FROM
         sync: false

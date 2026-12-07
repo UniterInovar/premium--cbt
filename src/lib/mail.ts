@@ -118,6 +118,52 @@ async function sendViaBrevo({
   return { messageId: data?.messageId || "brevo-ok" };
 }
 
+async function sendViaWebhook({
+  url,
+  secret,
+  from,
+  to,
+  subject,
+  html,
+}: {
+  url: string;
+  secret?: string;
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+}) {
+  if (!url.startsWith("https://")) {
+    throw new Error("MAIL_WEBHOOK_URL must use https://");
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      secret: secret || undefined,
+      from,
+      to,
+      subject,
+      html,
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  const text = await res.text().catch(() => "");
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {}
+
+  if (!res.ok || parsed?.ok === false) {
+    throw new Error(`Mail webhook error (${res.status}): ${parsed?.error || text.slice(0, 200)}`);
+  }
+
+  console.log(`[Email Sent via Webhook] To: ${to}`);
+  return { messageId: parsed?.messageId || "webhook-ok" };
+}
+
 let smtpTransporterCache: nodemailer.Transporter | null = null;
 
 async function getSmtpTransporter(): Promise<nodemailer.Transporter | null> {
@@ -194,6 +240,20 @@ export async function sendEmail({ to, subject, html }: { to: string; subject: st
         : "Premium CBT <onboarding@resend.dev>";
       return await sendViaResend({
         apiKey: process.env.RESEND_API_KEY.trim(),
+        from,
+        to,
+        subject,
+        html,
+      });
+    }
+
+    if (isConfigured(process.env.MAIL_WEBHOOK_URL)) {
+      const from = isConfigured(process.env.EMAIL_FROM)
+        ? process.env.EMAIL_FROM
+        : '"Premium CBT" <no-reply@premiumcbt.com>';
+      return await sendViaWebhook({
+        url: process.env.MAIL_WEBHOOK_URL.trim(),
+        secret: process.env.MAIL_WEBHOOK_SECRET?.trim(),
         from,
         to,
         subject,
